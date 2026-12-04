@@ -18,4 +18,38 @@ jobs:
       - uses: actions/setup-go@v6
         with:
           go-version: '1.26'
-      - run: go test -tags sqlite_fts5 -count=1 -v ./internal/application/repository -run TestListPaged_URLSourceIncludesDownloadedFiles
+      - run: go test -tags sqlite_fts5 -count=1 -v ./internal/application/repository
+  lint:
+    if: github.repository == 'gouyu-hou/WeKnora'
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-go@v6
+        with:
+          go-version: '1.26'
+      - uses: golangci/golangci-lint-action@v9
+        with:
+          version: v2.12.2
+          args: --new-from-rev=59a400f3659580031b28f65775c30ef352621c91 --timeout=15m ./internal/application/repository ./internal/types
+  frontend:
+    if: github.repository == 'gouyu-hou/WeKnora'
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    defaults:
+      run:
+        working-directory: frontend
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v6
+        with:
+          node-version: '24'
+      - run: npm ci --no-audit --no-fund
+      - run: npm test
+      - run: npm run type-check
+      - run: npm run build
