@@ -1,0 +1,27 @@
+name: Check WMF conversion with ImageMagick 7
+on:
+  push:
+    branches: [verify/wmf-6489]
+permissions:
+  contents: read
+jobs:
+  wmf:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          fetch-depth: 3
+          persist-credentials: false
+      - run: git show 91da83771:docreader/parser/pptx_media.py > /tmp/base.py
+      - run: |
+          docker run --rm -v "$PWD:/src:ro" -v /tmp/base.py:/base.py:ro debian:trixie bash -euxc '
+            apt-get update -qq
+            apt-get install -y --no-install-recommends imagemagick python3-pil libseccomp2 fonts-dejavu-core
+            magick -version
+            mkdir -p /tmp/case/docreader/parser /tmp/tools
+            cp /src/docreader/parser/{pptx_media,office_process,offline_exec}.py /tmp/case/docreader/parser
+            ln -s "$(command -v magick)" /tmp/tools/magick
+            cd /tmp/case
+            PATH=/tmp/tools /usr/bin/python3 /src/check-wmf.py
+          '
+
