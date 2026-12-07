@@ -58,8 +58,29 @@ def _serve(control):
             gc.disable()
             control.send(port)
             try:
-                while control.recv() == "memory":
-                    control.send(_anonymous_bytes())
+                while True:
+                    cmd = control.recv()
+                    if cmd == "memory":
+                        control.send(_anonymous_bytes())
+                    elif cmd == "probe":
+                        libc = ctypes.CDLL(None)
+                        class Info(ctypes.Structure):
+                            _fields_ = [(name, ctypes.c_size_t) for name in "arena ordblks smblks hblks hblkhd usmblks fsmblks uordblks fordblks keepcost".split()]
+                        libc.mallinfo2.restype = Info
+                        def measure():
+                            info = libc.mallinfo2()
+                            return [_anonymous_bytes(), info.uordblks, info.fordblks, info.hblkhd]
+                        trace = [measure()]
+                        time.sleep(2)
+                        trace.append(measure())
+                        libc.malloc_trim(0)
+                        trace.append(measure())
+                        gc.collect()
+                        libc.malloc_trim(0)
+                        trace.append(measure())
+                        control.send(trace)
+                    else:
+                        break
             finally:
                 server.stop(0).wait()
                 pool.shutdown()
@@ -157,6 +178,9 @@ class DocReaderMemoryTest(unittest.TestCase):
                     f"{label}: idle delta={(current-baseline)/1048576:.1f} MiB "
                     "after a 64 MiB request", flush=True,
                 )
+                if label == "concurrent ReadStream" or current - baseline >= 32 * 1024 * 1024:
+                    control.send("probe")
+                    print("PROBE", baseline, current, control.recv(), flush=True)
                 self.assertLess(current - baseline, 32 * 1024 * 1024)
 
             large = pb.ReadRequest(

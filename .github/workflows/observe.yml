@@ -1,0 +1,26 @@
+name: Observe idle memory after measurement
+on:
+  push:
+    branches: [verify/pdf-idle-probe-dec7]
+permissions:
+  contents: read
+jobs:
+  probe:
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        sample: [1, 2]
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@v4
+      - run: uv sync --project docreader --locked --no-dev --python 3.10.18
+      - run: |
+          failed=0
+          for trial in {1..20}; do
+            uv run --project docreader --python 3.10.18 python -m unittest docreader.tests.test_docreader_memory || failed=$((failed+1))
+          done
+          echo "Failed trials $failed"
+          test "$failed" = 0
