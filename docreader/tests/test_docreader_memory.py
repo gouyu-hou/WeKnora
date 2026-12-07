@@ -178,7 +178,17 @@ class DocReaderMemoryTest(unittest.TestCase):
                     f"{label}: idle delta={(current-baseline)/1048576:.1f} MiB "
                     "after a 64 MiB request", flush=True,
                 )
-                if label == "concurrent ReadStream" or current - baseline >= 32 * 1024 * 1024:
+                if label == "concurrent ReadStream" and current - baseline >= 32 * 1024 * 1024:
+                    print("BEFORE", baseline, current, flush=True)
+                    control.send("probe")
+                    print("IDLE", control.recv(), flush=True)
+                    print("SMALL", len(list(stub.ReadStream(small, timeout=10))), flush=True)
+                    control.send("probe")
+                    print("AFTER_SMALL", control.recv(), flush=True)
+                    channel.close()
+                    control.send("probe")
+                    print("AFTER_CLOSE", control.recv(), flush=True)
+                if current - baseline >= 32 * 1024 * 1024:
                     control.send("probe")
                     print("PROBE", baseline, current, control.recv(), flush=True)
                 self.assertLess(current - baseline, 32 * 1024 * 1024)

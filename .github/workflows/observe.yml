@@ -10,7 +10,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        sample: [1, 2]
+        sample: [1, 2, 3]
     steps:
       - uses: actions/checkout@v6
         with:
@@ -19,7 +19,7 @@ jobs:
       - run: uv sync --project docreader --locked --no-dev --python 3.10.18
       - run: |
           failed=0
-          for trial in {1..20}; do
+          for trial in {1..30}; do
             uv run --project docreader --python 3.10.18 python -m unittest docreader.tests.test_docreader_memory || failed=$((failed+1))
           done
           echo "Failed trials $failed"
