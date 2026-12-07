@@ -16,8 +16,16 @@ from docreader.parser.pptx_media import rasterize_media_bytes
 assert shutil.which("magick") and not shutil.which("convert")
 assert runpy.run_path('/base.py')['rasterize_media_bytes']('picture.wmf',data) is None
 print("main: WMF missing")
+from docreader.parser.office_process import SandboxExecutor
+run=SandboxExecutor.execute_in_sandbox
+def trace(self,cmd):
+    result=run(self,cmd)
+    print(result)
+    return result
+SandboxExecutor.execute_in_sandbox=trace
 im=Image.open(io.BytesIO(rasterize_media_bytes('picture.wmf',data))).convert('RGB')
 pixel=im.getpixel((im.width//2,im.height//2))
 print("patched:",im.size,pixel)
 assert pixel==(255,0,0)
+
 
