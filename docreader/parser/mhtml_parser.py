@@ -4,6 +4,7 @@ Parses MIME HTML web archives into markdown text and optional embedded images.
 """
 
 import base64
+import codecs
 import email
 import html
 import logging
@@ -129,6 +130,12 @@ class MHTMLParser(BaseParser):
                     continue
                 payload = payload or b""
                 charset = part.get_content_charset()
+                # A Unicode BOM takes precedence over the MIME label in HTML.
+                # Let UnicodeDammit consume the mark before decoding the body.
+                if payload.startswith(
+                    (codecs.BOM_UTF8, codecs.BOM_UTF16_LE, codecs.BOM_UTF16_BE)
+                ):
+                    charset = None
                 if charset:
                     try:
                         html_text = payload.decode(charset, errors="ignore")
@@ -262,14 +269,16 @@ class MHTMLParser(BaseParser):
             raw = _header_str(raw).strip()
             if not raw:
                 continue
-            values = {raw, html.unescape(raw), unquote(html.unescape(raw))}
+            # Decoding a reserved character such as %26 can turn a query value
+            # into a different part's exact URL. Keep decoded forms as fallbacks.
+            image_aliases[_normalize_cid_scheme(raw)] = image_path
+            unescaped = html.unescape(raw)
+            for alias in (unescaped, unquote(unescaped)):
+                image_aliases.setdefault(_normalize_cid_scheme(alias), image_path)
             cid = raw.strip("<>")
             if cid:
-                values.add(f"cid:{cid}")
-                values.add(f"cid:{unquote(cid)}")
-            for value in values:
-                if value:
-                    image_aliases[_normalize_cid_scheme(value)] = image_path
+                image_aliases[f"cid:{cid}"] = image_path
+                image_aliases.setdefault(f"cid:{unquote(cid)}", image_path)
 
     @staticmethod
     def _image_extension(content_type: str) -> str:
@@ -325,6 +334,12 @@ class MHTMLParser(BaseParser):
             return ""
         return filename
 
+    @staticmethod
+    def _inline_image_parents(soup: BeautifulSoup) -> list[str]:
+        # In a table cell or heading, markdownify emits only alt text unless
+        # the image's immediate parent (which can be a nested tag) is listed.
+        return sorted({img.parent.name for img in soup.find_all("img")})
+
     def html_to_markdown(
         self,
         html_content: str,
@@ -342,7 +357,7 @@ class MHTMLParser(BaseParser):
             return f"```html\n{html_content[:50000]}\n```"
 
         try:
-            from markdownify import markdownify as md
+            from docreader.parser.html_markdown import markdownify as md
 
             soup = BeautifulSoup(html_content, "lxml")
             for tag in soup(["script", "style", "noscript", "iframe"]):
@@ -355,12 +370,10 @@ class MHTMLParser(BaseParser):
             text_fallback = soup.get_text(separator="\n", strip=True)
             self._escape_table_cell_pipes(soup)
             self._move_table_footer_rows_after_body(soup)
-            # markdownify writes only the alt text of an image in a table cell
-            # or a heading unless the image's parent tag is listed, which
-            # drops the image from the document
-            image_parents = sorted({img.parent.name for img in soup.find_all("img")})
             markdown_text = md(
-                str(soup), heading_style="ATX", keep_inline_images_in=image_parents
+                str(soup),
+                heading_style="ATX",
+                keep_inline_images_in=self._inline_image_parents(soup),
             )
             result = self._normalize_markdown(markdown_text)
             if not result and text_fallback:
@@ -547,7 +560,11 @@ class MHTMLParser(BaseParser):
                 unquote(html.unescape(src)),
             ]
             if base_location:
-                candidates.append(urljoin(base_location, src))
+                try:
+                    candidates.append(urljoin(base_location, src))
+                except ValueError:
+                    # A malformed URL may still match an archive part verbatim.
+                    pass
             base_name = os.path.basename(unquote(html.unescape(src)))
             if base_name:
                 candidates.append(base_name)

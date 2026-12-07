@@ -8,12 +8,14 @@ import logging
 import os
 import posixpath
 import tempfile
+from contextlib import suppress
 from xml.etree import ElementTree
 from urllib.parse import unquote, urlsplit
 import uuid
 from typing import Dict
 
 from bs4 import BeautifulSoup
+from bs4.dammit import EncodingDetector
 import ebooklib
 from ebooklib import epub
 
@@ -262,9 +264,16 @@ class EPUBParser(BaseParser):
         image_aliases: Dict[str, str] | None = None,
     ) -> str:
         try:
-            # EpubHtml's serializer parses its input as UTF-8. Read the original
-            # item bytes so BeautifulSoup can honor a Unicode byte order mark.
             html_content = epub.EpubItem.get_content(html_item)
+            # XHTML defaults to UTF-8. Guessing on short chapters can turn £ into Â£.
+            # Leave declared encodings and non-UTF-8 bytes (including UTF-16 BOMs)
+            # to BeautifulSoup.
+            if (
+                isinstance(html_content, bytes)
+                and not EncodingDetector.find_declared_encoding(html_content, is_html=True)
+            ):
+                with suppress(UnicodeDecodeError):
+                    html_content = html_content.decode("utf-8-sig")
             soup = BeautifulSoup(html_content, "lxml")
             title_tag = soup.find(["h1", "h2"])
             if title_tag and any(
@@ -307,7 +316,7 @@ class EPUBParser(BaseParser):
     ) -> str:
         try:
             from bs4 import Comment
-            from markdownify import markdownify as md
+            from docreader.parser.html_markdown import markdownify as md
 
             soup = BeautifulSoup(html_content, "lxml")
             for element in soup(["script", "style"]):
@@ -332,7 +341,12 @@ class EPUBParser(BaseParser):
                 self._rewrite_image_sources(soup, image_aliases, base_path)
             # A literal pipe in a cell must not become a GFM column delimiter.
             MHTMLParser._escape_table_cell_pipes(soup)
-            markdown_text = md(str(soup), heading_style="ATX")
+            MHTMLParser._move_table_footer_rows_after_body(soup)
+            markdown_text = md(
+                str(soup),
+                heading_style="ATX",
+                keep_inline_images_in=MHTMLParser._inline_image_parents(soup),
+            )
             # Keep the blank lines and indentation that delimit Markdown blocks
             # (paragraphs, quotes, lists, tables, fenced code) and only collapse
             # runs of blank lines, as the MHTML and static HTML parsers do.
