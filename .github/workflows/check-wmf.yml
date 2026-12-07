@@ -10,7 +10,7 @@ jobs:
     steps:
       - uses: actions/checkout@v6
         with:
-          fetch-depth: 3
+          fetch-depth: 8
           persist-credentials: false
       - run: git show 91da83771:docreader/parser/pptx_media.py > /tmp/base.py
       - run: |
@@ -22,6 +22,7 @@ jobs:
             cp /src/docreader/parser/{pptx_media,office_process,offline_exec}.py /tmp/case/docreader/parser
             ln -s "$(command -v magick)" /tmp/tools/magick
             cd /tmp/case
-            PATH=/tmp/tools /usr/bin/python3 /src/check-wmf.py
+            PATH=/tmp/tools /usr/bin/python3 - < /src/check-wmf.py
           '
+
 
