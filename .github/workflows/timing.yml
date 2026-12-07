@@ -1,0 +1,45 @@
+name: Check read-ahead tradeoff
+on:
+  push:
+    branches: [verify/grpc-timing-dec7]
+permissions:
+  contents: read
+jobs:
+  timing:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@v4
+      - run: uv sync --project docreader --locked --no-dev --python 3.10.18
+      - name: Time the two concurrent 64 MiB localhost calls on the same runner
+        run: |
+          python - <<'PY'
+          from pathlib import Path
+          p = Path("docreader/tests/test_docreader_memory.py")
+          s = p.read_text().replace("            with ThreadPoolExecutor(max_workers=2) as clients:", "            start = time.perf_counter()\n            with ThreadPoolExecutor(max_workers=2) as clients:")
+          s = s.replace('            assert_reclaimed("concurrent ReadStream")', '            print("PAIR_SECONDS", time.perf_counter() - start, flush=True)\n            assert_reclaimed("concurrent ReadStream")')
+          p.write_text(s)
+          PY
+          cp docreader/main.py /tmp/capped.py
+          sed '/grpc.experimental.tcp_max_read_buffer_size/d' /tmp/capped.py >/tmp/default.py
+          for trial in {1..12}; do
+            order="default capped"
+            if (( trial % 2 )); then order="capped default"; fi
+            for mode in $order; do
+              cp /tmp/$mode.py docreader/main.py
+              echo "MODE $mode"
+              uv run --project docreader --python 3.10.18 python -B -m unittest docreader.tests.test_docreader_memory || echo "Check failed, see assertion above"
+            done
+          done
+  minimum:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@v4
+      - run: uv sync --project docreader --locked --no-dev --python 3.10.18
+      - run: uv pip install --python docreader/.venv/bin/python --no-deps grpcio==1.84.0
+      - run: docreader/.venv/bin/python -m unittest docreader.tests.test_docreader_memory docreader.tests.test_docreader_envelope docreader.tests.test_request_memory
