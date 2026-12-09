@@ -1,0 +1,25 @@
+name: Check FAQ recommendation search
+on:
+  push:
+    branches: [verify/faq-recommended-final2-1209]
+permissions:
+  contents: read
+jobs:
+  service:
+    runs-on: ubuntu-latest
+    env:
+      CGO_ENABLED: 1
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.26'
+          cache: true
+      - run: go test ./internal/application/service -run '^TestSearchFAQEntriesOnlyRecommended$' -count=1 -v
+      - uses: golangci/golangci-lint-action@v9
+        with:
+          version: v2.12.2
+          args: --new-from-rev=3e7749a8d9082336adf0e532393f3f806937426f ./internal/application/service
