@@ -1,0 +1,21 @@
+name: Verify precomputed search handler
+on:
+  push:
+    branches: [verify/hybrid-precomputed-vector-1209]
+permissions:
+  contents: read
+jobs:
+  handler:
+    runs-on: ubuntu-latest
+    env:
+      CGO_ENABLED: 1
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          ref: 10abb21a5167758823a3b1d46ff630dc3eb32871
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.26'
+          cache: true
+      - run: go test ./internal/handler -run '^TestHybridSearchAcceptsPrecomputedVectorWithoutQueryText$' -count=1 -v
