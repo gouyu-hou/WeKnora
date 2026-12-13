@@ -1,0 +1,25 @@
+name: Combined DocReader PDF memory regression
+on:
+  push:
+    branches: [verify/docreader-rss-1213]
+permissions:
+  contents: read
+jobs:
+  linux:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.10.18'
+      - uses: astral-sh/setup-uv@v4
+      - run: uv sync --project docreader --locked --no-dev --python 3.10.18
+      - name: Run the Linux memory regression in three fresh processes
+        run: |
+          for run in 1 2 3; do
+            echo "Pass $run"
+            uv run --project docreader --no-sync python -m unittest -v docreader.tests.test_docreader_memory
+          done
