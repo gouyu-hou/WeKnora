@@ -94,6 +94,9 @@ type AgentPromptTransition struct {
 	// Owner and LeaseUntil hand the row to a new owner replica.
 	Owner      *string
 	LeaseUntil *time.Time
+	// ClearLease removes a temporary retry lease without changing the state.
+	// Terminal rows use this after their assistant-message hook succeeds.
+	ClearLease bool
 	// UnexpiredAt additionally requires the row not to have expired at that
 	// time (expires_at empty or later).
 	UnexpiredAt *time.Time

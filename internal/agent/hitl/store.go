@@ -74,7 +74,9 @@ func (s *memoryStore) Transition(_ context.Context, id string, t types.AgentProm
 	if t.Owner != nil {
 		row.OwnerInstance = *t.Owner
 	}
-	if t.LeaseUntil != nil {
+	if t.ClearLease {
+		row.LeaseUntil = nil
+	} else if t.LeaseUntil != nil {
 		at := *t.LeaseUntil
 		row.LeaseUntil = &at
 	}

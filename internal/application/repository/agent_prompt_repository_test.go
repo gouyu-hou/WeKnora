@@ -87,6 +87,32 @@ func TestAgentPromptRepositoryRenewLeaseRequiresPendingOwner(t *testing.T) {
 	require.False(t, ok, "a closed row has no lease to renew")
 }
 
+func TestAgentPromptRepositoryTransitionCanClearTerminalRetryLease(t *testing.T) {
+	ctx := context.Background()
+	repo := newAgentPromptTestRepo(t)
+	until := time.Now().Add(time.Minute)
+	require.NoError(t, repo.Create(ctx, &types.AgentPrompt{
+		ID: "p1", TenantID: 7, SessionID: "s1",
+		Kind: types.AgentPromptKindToolApproval, Status: types.AgentPromptExpired,
+		OwnerInstance: "cleaner", LeaseUntil: &until,
+	}))
+
+	owner := "cleaner"
+	ok, err := repo.Transition(ctx, "p1", types.AgentPromptTransition{
+		From:          []string{types.AgentPromptExpired},
+		To:            types.AgentPromptExpired,
+		ExpectedOwner: &owner,
+		ClearLease:    true,
+	})
+	require.NoError(t, err)
+	require.True(t, ok)
+
+	row, err := repo.Get(ctx, "p1")
+	require.NoError(t, err)
+	require.Equal(t, types.AgentPromptExpired, row.Status)
+	require.Nil(t, row.LeaseUntil)
+}
+
 func TestAgentPromptRepositoryListStaleLeasesOnlyPendingAndLapsed(t *testing.T) {
 	ctx := context.Background()
 	repo := newAgentPromptTestRepo(t)

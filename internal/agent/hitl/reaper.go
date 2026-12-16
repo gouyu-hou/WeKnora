@@ -6,6 +6,7 @@ import (
 
 	"github.com/Tencent/WeKnora/internal/logger"
 	"github.com/Tencent/WeKnora/internal/types"
+	"github.com/google/uuid"
 )
 
 // reapBatch bounds how many prompts one sweep handles per rule.
@@ -30,7 +31,9 @@ type RunHooks struct {
 	// run that suspended itself looks: the saved steps, waiting on prompt.
 	Suspended func(ctx context.Context, prompt *types.AgentPrompt, state *types.AgentRunSuspension) error
 	// Closed completes a run that will never resume. reason explains what
-	// happened to the blocked call and the calls after it.
+	// happened to the blocked call and the calls after it. It must be
+	// idempotent: after a crash or transient write failure, a later Reap
+	// retries it until the terminal prompt's cleanup lease is cleared.
 	Closed func(ctx context.Context, prompt *types.AgentPrompt, state *types.AgentRunSuspension, reason string) error
 }
 
@@ -42,10 +45,12 @@ type RunHooks struct {
 //     resuming the run died. The prompt fails and the run is closed; an
 //     executing tool is never replayed.
 //  3. suspended past its expiry: the prompt expires and the run is closed.
+//  4. terminal prompt whose assistant-message hook failed: retry that
+//     cleanup until it succeeds instead of leaving the message unfinished.
 //
 // It returns how many prompts it took over.
 func (b *Broker) Reap(ctx context.Context, now time.Time, hooks RunHooks) (int, error) {
-	reaped := 0
+	reaped := b.retryTerminalClosures(ctx, now, hooks)
 
 	pending, err := b.store.ListStaleLeases(ctx, []string{types.AgentPromptPending}, now, reapBatch)
 	if err != nil {
@@ -86,7 +91,7 @@ func (b *Broker) Reap(ctx context.Context, now time.Time, hooks RunHooks) (int, 
 		if row.Status == types.AgentPromptExecuting {
 			reason = ReasonExecuteStopped
 		}
-		if b.closeRun(ctx, row, state, []string{row.Status}, types.AgentPromptFailed, reason, hooks, now) {
+		if b.closeRun(ctx, row, state, []string{row.Status}, types.AgentPromptFailed, reason, hooks, now, now) {
 			reaped++
 		}
 	}
@@ -103,7 +108,7 @@ func (b *Broker) Reap(ctx context.Context, now time.Time, hooks RunHooks) (int, 
 			continue
 		}
 		if b.closeRun(ctx, row, state,
-			[]string{types.AgentPromptSuspended}, types.AgentPromptExpired, ReasonPromptExpired, hooks) {
+			[]string{types.AgentPromptSuspended}, types.AgentPromptExpired, ReasonPromptExpired, hooks, now) {
 			reaped++
 		}
 	}
@@ -128,11 +133,78 @@ func (b *Broker) SupersedeSession(ctx context.Context, sessionID string, hooks R
 			continue
 		}
 		if b.closeRun(ctx, row, state,
-			[]string{types.AgentPromptSuspended}, types.AgentPromptSuperseded, ReasonPromptSupersede, hooks) {
+			[]string{types.AgentPromptSuspended}, types.AgentPromptSuperseded,
+			ReasonPromptSupersede, hooks, time.Now()) {
 			n++
 		}
 	}
 	return n, nil
+}
+
+// retryTerminalClosures resumes terminal rows whose assistant-message hook
+// failed after the prompt was claimed. A temporary owner/lease makes that
+// cleanup durable: another sweep can retry after a crash or storage outage,
+// while Resolve continues to treat the prompt as closed.
+func (b *Broker) retryTerminalClosures(ctx context.Context, now time.Time, hooks RunHooks) int {
+	if hooks.Closed == nil {
+		return 0
+	}
+	rows, err := b.store.ListStaleLeases(
+		ctx,
+		[]string{
+			types.AgentPromptFailed,
+			types.AgentPromptExpired,
+			types.AgentPromptSuperseded,
+		},
+		now,
+		reapBatch,
+	)
+	if err != nil {
+		logger.GetLogger(ctx).Warnf("list prompts awaiting terminal cleanup: %v", err)
+		return 0
+	}
+
+	retried := 0
+	for _, row := range rows {
+		state, err := b.runState(ctx, row)
+		if err != nil {
+			continue
+		}
+		owner := uuid.NewString()
+		until := now.Add(b.leaseTTL)
+		ok, err := b.store.Transition(ctx, row.ID, types.AgentPromptTransition{
+			From:          []string{row.Status},
+			To:            row.Status,
+			Owner:         &owner,
+			LeaseUntil:    &until,
+			ExpectedOwner: &row.OwnerInstance,
+			LeaseBefore:   &now,
+		})
+		if err != nil {
+			logger.GetLogger(ctx).Warnf("claim terminal cleanup of prompt %s: %v", row.ID, err)
+			continue
+		}
+		if !ok {
+			continue
+		}
+		retried++
+		row.OwnerInstance = owner
+		row.LeaseUntil = &until
+
+		if state != nil {
+			if err := hooks.Closed(ctx, row, state, row.CloseReason); err != nil {
+				logger.GetLogger(ctx).Warnf(
+					"retry close run of message %s: %v",
+					row.AssistantMessageID,
+					err,
+				)
+				continue
+			}
+			b.dropSnapshot(ctx, row.AssistantMessageID, row.ID)
+		}
+		b.clearTerminalLease(ctx, row.ID, row.Status, owner)
+	}
+	return retried
 }
 
 // runState returns the saved state of row's run, or (nil, nil) when there is
@@ -211,7 +283,7 @@ func (b *Broker) reapPending(ctx context.Context, now time.Time, row *types.Agen
 // drops the saved state. state may be nil when the run left none.
 func (b *Broker) closeRun(
 	ctx context.Context, row *types.AgentPrompt, state *types.AgentRunSuspension,
-	from []string, to, reason string, hooks RunHooks, staleBefore ...time.Time,
+	from []string, to, reason string, hooks RunHooks, now time.Time, staleBefore ...time.Time,
 ) bool {
 	log := logger.GetLogger(ctx)
 	transition := types.AgentPromptTransition{
@@ -222,6 +294,13 @@ func (b *Broker) closeRun(
 	if len(staleBefore) > 0 {
 		transition.ExpectedOwner = &row.OwnerInstance
 		transition.LeaseBefore = &staleBefore[0]
+	}
+	cleanupOwner := ""
+	if state != nil && hooks.Closed != nil {
+		cleanupOwner = uuid.NewString()
+		until := now.Add(b.leaseTTL)
+		transition.Owner = &cleanupOwner
+		transition.LeaseUntil = &until
 	}
 	ok, err := b.store.Transition(ctx, row.ID, transition)
 	if err != nil {
@@ -241,5 +320,24 @@ func (b *Broker) closeRun(
 		}
 	}
 	b.dropSnapshot(ctx, row.AssistantMessageID, row.ID)
+	if cleanupOwner != "" {
+		b.clearTerminalLease(ctx, row.ID, to, cleanupOwner)
+	}
 	return true
+}
+
+// clearTerminalLease marks a completed terminal cleanup so it no longer
+// participates in retry sweeps.
+func (b *Broker) clearTerminalLease(ctx context.Context, id, status, owner string) {
+	ok, err := b.store.Transition(ctx, id, types.AgentPromptTransition{
+		From:          []string{status},
+		To:            status,
+		ExpectedOwner: &owner,
+		ClearLease:    true,
+	})
+	if err != nil {
+		logger.GetLogger(ctx).Warnf("clear terminal cleanup lease of prompt %s: %v", id, err)
+	} else if !ok {
+		logger.GetLogger(ctx).Warnf("clear terminal cleanup lease of prompt %s: claim changed", id)
+	}
 }

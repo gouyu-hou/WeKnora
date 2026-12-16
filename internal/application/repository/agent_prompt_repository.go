@@ -88,7 +88,9 @@ func (r *AgentPromptRepository) Transition(
 	if t.Owner != nil {
 		updates["owner_instance"] = *t.Owner
 	}
-	if t.LeaseUntil != nil {
+	if t.ClearLease {
+		updates["lease_until"] = nil
+	} else if t.LeaseUntil != nil {
 		updates["lease_until"] = t.LeaseUntil.UTC()
 	}
 	q := r.db.WithContext(ctx).Model(&types.AgentPrompt{}).
